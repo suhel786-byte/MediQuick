@@ -1,0 +1,358 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CUSTOMER
+  DISTRIBUTOR
+  DELIVERY_PARTNER
+  ADMIN
+}
+
+enum PrescriptionStatus {
+  UPLOADED
+  PROCESSING
+  EXTRACTED
+  FAILED
+}
+
+enum OrderStatus {
+  PLACED
+  PHARMACY_ACCEPTED
+  PACKED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  INITIATED
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  PUSH
+  IN_APP
+}
+
+model User {
+  id        String   @id @default(uuid())
+  role      UserRole @default(CUSTOMER)
+
+  name      String?
+  email     String?  @unique
+  phoneE164 String?  @unique
+
+  // Auth (incrementally implemented)
+  passwordHash String?
+  googleSub    String? @unique
+
+  isActive  Boolean @default(true)
+
+  addresses     Address[]
+  prescriptions Prescription[]
+  orders        Order[] @relation("CustomerOrders")
+  notifications Notification[]
+
+  distributorProfile     Distributor?
+  deliveryPartnerProfile DeliveryPartner?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([role])
+  @@index([createdAt])
+}
+
+model Address {
+  id        String @id @default(uuid())
+  userId    String
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  label       String?
+  line1       String
+  line2       String?
+  city        String
+  state       String
+  postalCode  String
+  countryCode String @default("IN")
+
+  lat Decimal?
+  lng Decimal?
+
+  isDefault Boolean @default(false)
+
+  orders Order[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([city, postalCode])
+}
+
+model Medicine {
+  id String @id @default(uuid())
+
+  // Canonical identity
+  name         String
+  normalized   String @unique
+  manufacturer String?
+
+  // Useful for suggestions / matching (brand <-> generic)
+  genericName    String?
+  brandNames     String[] @default([])
+  form           String?  // tablet/capsule/syrup/etc
+  strength       String?  // e.g. "500mg"
+  composition    String?
+  isPrescription Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  inventoryItems InventoryItem[]
+  orderItems     OrderItem[]
+
+  @@index([name])
+  @@index([genericName])
+}
+
+model Prescription {
+  id         String             @id @default(uuid())
+  customerId String
+  customer   User               @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  status       PrescriptionStatus @default(UPLOADED)
+  imageUrl     String
+  originalName String?
+
+  // OCR outputs
+  ocrText       String?
+  ocrConfidence Float?
+  extractedJson Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orders Order[]
+
+  @@index([customerId, createdAt])
+  @@index([status])
+}
+
+model Distributor {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  displayName String
+  legalName   String?
+  licenseNo   String?
+
+  // Location
+  addressLine String?
+  city        String?
+  state       String?
+  postalCode  String?
+  lat         Decimal?
+  lng         Decimal?
+
+  rating   Float   @default(4.5)
+  isApproved Boolean @default(false)
+  isOpen     Boolean @default(true)
+
+  inventoryItems InventoryItem[]
+  orders         Order[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isApproved, isOpen])
+  @@index([city])
+}
+
+model InventoryItem {
+  id            String @id @default(uuid())
+  distributorId String
+  distributor   Distributor @relation(fields: [distributorId], references: [id], onDelete: Cascade)
+
+  medicineId String
+  medicine   Medicine @relation(fields: [medicineId], references: [id], onDelete: Restrict)
+
+  sku        String?
+  mrp        Decimal?
+  price      Decimal
+  currency   String @default("INR")
+  stockQty   Int    @default(0)
+  isActive   Boolean @default(true)
+
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@unique([distributorId, medicineId])
+  @@index([distributorId, isActive])
+  @@index([medicineId])
+  @@index([price])
+}
+
+model Order {
+  id String @id @default(uuid())
+
+  customerId String
+  customer   User @relation("CustomerOrders", fields: [customerId], references: [id], onDelete: Restrict)
+
+  addressId String
+  address   Address @relation(fields: [addressId], references: [id], onDelete: Restrict)
+
+  prescriptionId String?
+  prescription   Prescription? @relation(fields: [prescriptionId], references: [id], onDelete: SetNull)
+
+  distributorId String?
+  distributor   Distributor? @relation(fields: [distributorId], references: [id], onDelete: SetNull)
+
+  deliveryPartnerId String?
+  deliveryPartner   DeliveryPartner? @relation(fields: [deliveryPartnerId], references: [id], onDelete: SetNull)
+
+  status OrderStatus @default(PLACED)
+
+  subtotal Decimal @default(0)
+  deliveryFee Decimal @default(0)
+  total     Decimal @default(0)
+  currency  String  @default("INR")
+
+  etaMinutes Int?
+
+  items    OrderItem[]
+  tracking DeliveryTrackingEvent[]
+  locationPings DeliveryLocationPing[]
+  payment  Payment?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([customerId, createdAt])
+  @@index([distributorId, status])
+  @@index([deliveryPartnerId, status])
+  @@index([status, createdAt])
+}
+
+model OrderItem {
+  id      String @id @default(uuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  medicineName String
+  medicineId   String?
+  medicine     Medicine? @relation(fields: [medicineId], references: [id], onDelete: SetNull)
+
+  quantity Int
+  unitPrice Decimal?
+  lineTotal Decimal?
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([medicineId])
+}
+
+model DeliveryPartner {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  vehicleType String?
+  isOnline    Boolean @default(false)
+
+  lastLat Decimal?
+  lastLng Decimal?
+  lastLocationAt DateTime?
+
+  orders Order[]
+  locations DeliveryLocationPing[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isOnline])
+}
+
+model DeliveryLocationPing {
+  id               String @id @default(uuid())
+  deliveryPartnerId String
+  deliveryPartner   DeliveryPartner @relation(fields: [deliveryPartnerId], references: [id], onDelete: Cascade)
+
+  orderId String?
+  order   Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  lat Decimal
+  lng Decimal
+  speedKph Float?
+  headingDeg Float?
+  accuracyM  Float?
+
+  createdAt DateTime @default(now())
+
+  @@index([deliveryPartnerId, createdAt])
+  @@index([orderId, createdAt])
+}
+
+model DeliveryTrackingEvent {
+  id      String @id @default(uuid())
+  orderId String
+  order   Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  status  OrderStatus
+  note    String?
+  meta    Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId, createdAt])
+  @@index([status])
+}
+
+model Payment {
+  id      String @id @default(uuid())
+  orderId String @unique
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  provider String?
+  providerPaymentId String?
+
+  status PaymentStatus @default(INITIATED)
+  amount Decimal
+  currency String @default("INR")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
+}
+
+model Notification {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  channel NotificationChannel
+  title   String
+  body    String
+  data    Json?
+
+  readAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([readAt])
+}
+
